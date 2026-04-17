@@ -67,8 +67,6 @@ venv.bak/
 .idea/
 .vscode/
 .ruff_cache/
-.cursorignore
-.cursorindexingignore
 
 # mypy
 .mypy_cache/
