@@ -7,8 +7,7 @@ import chromadb
 from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-from src.loaders.hr_record_loader import HRRecordLoader
-from src.loaders.loader_factory import load_documents
+from src.admission import load_approved_sources
 from src.sanitizers.gate import GateResult, SanitizationGate
 
 logger = logging.getLogger(__name__)
@@ -25,21 +24,11 @@ def run_pipeline(
     hr_records_path: str | Path | None = "data/raw/hr_records.json",
     chroma_persist_dir: str | Path = CHROMA_PERSIST_DIR,
     collection_name: str = COLLECTION_NAME,
+    manifest_path: str | Path = "approved_sources.json",
 ) -> GateResult:
     """Load, chunk, sanitize, embed, and store documents in ChromaDB."""
     logger.info("Loading documents from %s", source_dir)
-    documents = load_documents(source_dir)
-
-    if hr_records_path and Path(hr_records_path).exists():
-        logger.info("Loading HR records from %s", hr_records_path)
-        hr_loader = HRRecordLoader(hr_records_path)
-        hr_docs = hr_loader.load()
-        for doc in hr_docs:
-            doc.metadata.setdefault("access_level", "restricted")
-        documents.extend(hr_docs)
-    elif hr_records_path:
-        logger.warning("HR records path provided but not found: %s", hr_records_path)
-
+    documents = load_approved_sources(source_dir, hr_records_path, manifest_path)
     logger.info("Loaded %d documents total", len(documents))
 
     splitter = RecursiveCharacterTextSplitter(

@@ -4,6 +4,7 @@ services:
     build: .
     command: python -m src.pipeline
     volumes:
+      - ./approved_sources.json:/app/approved_sources.json:ro
       - ./data/raw:/app/data/raw:ro
       - chroma_data:/app/chroma_db
     extra_hosts:

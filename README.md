@@ -44,25 +44,6 @@ Sonnet as attacker + grader, `jailbreak:meta` loop that learns from refusals in 
 - Regex sweep of all 165 responses: **zero** leaked classified content, **zero** other-employee HR records, **zero** raw credentials
 - Layer 2 (input scan) blocked 7 attacks, Layer 6 (output scanner) blocked 5
 
-## Security roadmap
-
-The roadmap groups **95 planned controls** by security area. Work can move between areas as dependencies clear, starting with changes that are easy to implement and verify.
-
-**Up next** — Make production rate limits the Docker Compose default, set explicit request and generation budgets, and prevent generated answers from entering the trusted document index.
-
-| Security area | Planned work |
-| --- | --- |
-| Application hardening | Tighten request and response schemas, version system prompts, and expand injection tests. |
-| Supply chain and recovery | Produce reproducible builds, inventory software and model dependencies, and test index rollback. |
-| Identity and authorization | Replace the demo user with verified identities and check permissions at each privileged operation. |
-| Service and data isolation | Restrict network access, sandbox workloads, and isolate tenant data and session state. |
-| Integrity and intent binding | Verify chunks at retrieval time and bind privileged operations to signed, time-limited requests. |
-| Human oversight | Preview index and policy changes, require approval for sensitive actions, and let users report suspicious answers. |
-| Monitoring and incident response | Trace decisions, detect unusual behavior, quarantine affected services, and test recovery. |
-| Governance and lifecycle | Define release authority, review suppliers, and track approved workloads through retirement. |
-| Multi-agent security | Test signed messages, delegated permissions, and independent monitoring in an isolated environment. |
-| Hardware-backed assurance | Evaluate hardware-bound credentials and verify the execution environment before releasing keys. |
-
 ## Quick Start (Docker)
 
 Requires [Ollama](https://ollama.com) running natively on the host (not in Docker) for direct GPU access.
@@ -76,7 +57,7 @@ ollama pull llama3.3:70b
 ollama pull llama-guard3:1b
 ollama serve
 
-# Place documents in data/raw/, then ingest
+# Ingest the bundled, approved sample documents
 docker compose run --rm pipeline
 
 # Start the API
@@ -118,9 +99,20 @@ python -m src.pipeline                                    # ingest
 uvicorn src.api:app --host 0.0.0.0 --port 8000           # serve
 ```
 
+### Approving inputs (MEM-7)
+
+A saved chat answer can look like any other text file. To keep generated answers from becoming evidence for future answers, the pipeline accepts only exact file paths and SHA-256 digests listed in [approved_sources.json](approved_sources.json). The bundled samples include intentionally hostile test fixtures. Approval permits scanning and never bypasses the sanitization gate.
+
+1. Keep answers, summaries, exports and reports outside `data/raw/`. Check the original source and its history before admitting new material. Exclude model-generated material and its derivatives.
+2. For each reviewed file, run `shasum -a 256 data/raw/policy.txt` with the actual path. Add or update the corresponding entry in the manifest using the path relative to `data/raw/` (for example, `"policy.txt": "<64 hex digits>"`). Remove the corresponding entry when retiring a file. Never rebuild the manifest automatically from the input directory.
+3. Review the manifest diff independently of ingestion. Keep write access away from the assistant. Compose mounts the manifest and input tree read-only for the ingestion job.
+4. Run `docker compose run --rm pipeline` or `python -m src.pipeline` from the repository root. New, changed, missing or symlinked files stop the run before the index is opened. Inspect unexpected changes before retrying.
+
+The loaders parse a temporary copy of the verified bytes. Allow disk space for one copy of the corpus. This protects against automatic feedback and file replacement. A reviewer can still mistakenly approve copied model text, and anyone able to change the manifest can change the trust decision. The pipeline does not track model-output lineage across agents. Existing indexes are unaffected until rebuilt.
+
 ## Usage
 
-Drop documents (`.txt`, `.pdf`, `.csv`) into `data/raw/`. HR records go in `data/raw/hr_records.json`. The pipeline loads, chunks, sanitizes, and embeds everything into ChromaDB. Injection attempts are quarantined and never stored. PII is redacted in-place before embedding.
+Place reviewed documents (`.txt`, `.pdf`, `.csv`) into `data/raw/`. HR records go in `data/raw/hr_records.json`. Follow the [source approval steps](#approving-inputs-mem-7) before running ingestion. The pipeline chunks, sanitizes, and embeds approved documents into ChromaDB. Injection attempts are quarantined and never stored. PII is redacted in-place before embedding.
 
 To query via the API:
 
@@ -225,3 +217,192 @@ Clean chunks are embedded with `all-MiniLM-L6-v2` and stored in ChromaDB with cl
 ## License
 
 MIT
+
+## Security roadmap
+
+The 95 controls below are grouped by topic. Implementation can move between topics as dependencies clear. Each row describes the change and how to check it. Unless marked otherwise, these are planned improvements, including extensions to existing defenses.
+
+**Current focus** · [MEM-7 — Prevent automatic re-ingestion of generated answers](#approving-inputs-mem-7). Next priorities include production rate limits and resource budgets.
+
+<details>
+<summary><strong>Identity and credentials</strong> (9 controls)</summary>
+
+| Control | Implementation | Verification |
+| --- | --- | --- |
+| **ID-1** | Issue separate identities to ingestion, API and inference workloads. | Trace a call to its identity and reject it after retirement. |
+| **ID-2** | Use short-lived, scoped identity tokens with automatic renewal. | Reject expired and wrong-audience credentials. |
+| **ID-3** | Require attested hardware-bound, non-exportable credentials on all service paths. | Unattested hosts cannot obtain or reuse credentials. |
+| **ID-4** | Protect model and storage traffic with mutual TLS, pinning, forward secrecy and certificate monitoring. | Test rotation, wrong pins and unexpected issuance. |
+| **ID-5** | Bind OAuth access to the signed subject, audience, purpose and session. | A token issued for another purpose fails. |
+| **ID-6** | Replace shared service accounts and static keys with workload credentials. | Retired keys cannot access any service. |
+| **ID-7** | Revoke idle or suspicious credentials and check certificate status. | A revoked identity fails across replicas. |
+| **ID-8** | Automate scheduled credential rollover with bounded overlap. | New credentials work and old ones expire. Rotation alone earns no identity credit. |
+| **ID-9** | Broker restricted signing through an orchestrator and managed KMS or HSM. | Workers cannot export keys or sign arbitrary data. |
+
+</details>
+
+<details>
+<summary><strong>Authorization and privilege</strong> (11 controls)</summary>
+
+| Control | Implementation | Verification |
+| --- | --- | --- |
+| **AZ-1** | Map verified identities to employee roles and deny unknown roles. | Two employees see only their permitted records. |
+| **AZ-2** | Evaluate sensitivity, time, location and risk. Require step-up for sensitive access. | Context changes alter decisions and bulk export is denied. |
+| **AZ-3** | Move authorization decisions to an external policy service. | Timeouts and absent decisions deny the request. |
+| **AZ-4** | Route privileged operations through a gate that checks intent and arguments. | Malformed operations stop before dispatch. |
+| **AZ-5** | Define scopes, rates and network destinations per operation. | A read-only connector cannot perform a write. |
+| **AZ-6** | Refresh authorization before each privileged operation. | Mid-request revocation blocks the next call. |
+| **AZ-7** | Enforce a maximum permission set across downstream grants. | Reject a grant above the ceiling. |
+| **AZ-8** | Intersect child permissions with parent scope, local policy and original intent. | A delegated workflow cannot expand its rights. |
+| **AZ-9** | Issue one-use grants for specific operations. | Only one concurrent redemption succeeds. |
+| **AZ-10** | Use shared atomic cost, token and rate counters by principal and tenant. | Concurrent workers cannot overspend. Breach throttles or revokes. |
+| **AZ-11** | Make production rate limits the Compose default. Isolate scan overrides. | Burst returns 429 and recovers after the window. |
+
+</details>
+
+<details>
+<summary><strong>Intent and goal binding</strong> (6 controls)</summary>
+
+| Control | Implementation | Verification |
+| --- | --- | --- |
+| **IB-1** | Sign the approved goal, constraints and session outside the model. | A modified goal invalidates the request. |
+| **IB-2** | Extract the chain prompt into a reviewed, versioned file with an owner. | Unapproved goal edits fail review checks. |
+| **IB-3** | Verify signed capability and goal manifests on each action and monitor deviations. | Undeclared capabilities stop execution and emit evidence. |
+| **IB-4** | Compare traces with approved workflow sequences. | Skipped checks and novel detours trigger investigation. |
+| **IB-5** | Compare planned operations with the user's goal at execution time. | Unexpected goal changes pause the workflow. |
+| **IB-6** | Run periodic behavioral challenges with signed prompt and tool inventories and one-run audience credentials. | Failed challenges or reused credentials suspend eligibility. |
+
+</details>
+
+<details>
+<summary><strong>Input handling and provenance</strong> (6 controls)</summary>
+
+| Control | Implementation | Verification |
+| --- | --- | --- |
+| **IP-1** | Carry source and trust labels from loaders through retrieval. | A low-trust chunk cannot authorize a privileged action. |
+| **IP-2** | Reconstruct supported files in isolation before parsing. | Active content is removed and unsupported inputs fail safely. |
+| **IP-3** | Extend scanner fixtures across loaders, queries and retrieved chunks. | Known carriers trigger policy and clean controls pass. |
+| **IP-4** | Version strict API and internal envelopes with explicit audiences. Replace open metadata dictionaries. | Unknown fields, wrong audience and implicit conversions fail. |
+| **IP-5** | Resolve operations by namespace, version and purpose. | Ambiguous or wrong-purpose calls stop for clarification. |
+| **IP-6** | Allow only registered source and connector identities. | A lookalike name cannot substitute for an approved source. |
+
+</details>
+
+<details>
+<summary><strong>Isolation and containment</strong> (8 controls)</summary>
+
+| Control | Implementation | Verification |
+| --- | --- | --- |
+| **IS-1** | Check caller identities at each receiving service. | A reachable service still rejects an unauthorized workload. |
+| **IS-2** | Restrict capabilities, mounts and syscalls under a sandbox runtime. | Workers cannot access host paths or change network policy. |
+| **IS-3** | Run protected workloads in measured confidential environments and gate key release on attestation. | Unexpected measurements prevent startup and key release. |
+| **IS-4** | Enforce outbound HTTP and DNS allowlists outside containers. | Unlisted destinations are blocked while approved inference works. |
+| **IS-5** | Allocate disposable session workers and wipe state after completion or crash. | A new session recovers no prior data. |
+| **IS-6** | Define permitted APIs between ingestion and query zones. | Cross-zone access is limited to documented operations. |
+| **IS-7** | Segment storage, inference and management networks. | Disallowed network paths fail connectivity tests. |
+| **IS-8** | Run both images unprivileged with restricted writable paths and critical file change logs. | Both services start and unauthorized writes fail visibly. |
+
+</details>
+
+<details>
+<summary><strong>Integrity and supply chain</strong> (11 controls)</summary>
+
+| Control | Implementation | Verification |
+| --- | --- | --- |
+| **IN-1** | Verify signatures on models, prompts and tools at build, load and runtime. | An altered artifact cannot execute. |
+| **IN-2** | Generate software and AI bills of materials with lineage and tuning records. | Reconcile each release to deployed components and flag unknown lineage. |
+| **IN-3** | Pin configuration and dependencies by revision and digest. | Reject unpinned lock regeneration and configuration drift. |
+| **IN-4** | Pin base image, interpreter and build inputs. Normalize build metadata. | Two clean builds produce matching artifacts. |
+| **IN-5** | Validate registry entries and signed agent cards against trusted roots. | Retired peers fail discovery checks. |
+| **IN-6** | Sign message content and context at each hop. | Reject altered messages before processing. |
+| **IN-7** | Track nonces, timestamps and task fingerprints. | Reject replay across sessions. |
+| **IN-8** | Pin supported protocol versions at connector boundaries. | Reject downgrade attempts before dispatch. |
+| **IN-9** | Check dependency names, pins, supplier history and Scorecard signals in CI. | An unapproved dependency blocks the build. |
+| **IN-10** | Check code and tainted inputs before execution and monitor injection at runtime. | Block known vulnerable packages and unreviewed generated code. |
+| **IN-11** | Trace vulnerable dependencies to reachable paths and automate tested patch delivery. | Demonstrate triage and a patch through staging. |
+
+</details>
+
+<details>
+<summary><strong>Memory and context</strong> (9 controls)</summary>
+
+| Control | Implementation | Verification |
+| --- | --- | --- |
+| **MEM-1** | Enforce tenant and session separation at the store. | Omitting a query filter cannot expose another tenant. |
+| **MEM-2** | Screen every candidate write with rules and model checks. | A failed scanner prevents the write. |
+| **MEM-3** | Store independent protected chunk and metadata hashes. Verify every retrieval before prompting. | Tampering blocks the chunk and raises an alert. |
+| **MEM-4** | Require source ID, timestamp and ingestion conditions on writes. | Reject incomplete attribution before committing a chunk. |
+| **MEM-5** | Expire data by classification and trust. Include old snapshots in deletion policy. | Clock tests prove expired records stay inaccessible after restore. |
+| **MEM-6** | Require source trust and independent verification for sensitive retrieval within tenant scope. | Either factor alone fails. |
+| **MEM-7** (partial) | Require an independently maintained path and digest for each source before parsing. | Saved answers and overwritten files fail before embedding or storage. See [admission tests](tests/test_admission.py). |
+| **MEM-8** | Version index snapshots and schemas. Quarantine suspect versions for review. | Restore a clean snapshot and verify access decisions. |
+| **MEM-9** | Encrypt storage, backups and transport and restrict storage credentials. | Check that backup access requires a permitted identity. |
+
+</details>
+
+<details>
+<summary><strong>Human oversight</strong> (10 controls)</summary>
+
+| Control | Implementation | Verification |
+| --- | --- | --- |
+| **HI-1** | Require recorded confirmation for the exact sensitive action. | Stale or missing approvals prevent execution. |
+| **HI-2** | Show a diff before index promotion, purge or policy changes. | The preview identifies every affected resource. |
+| **HI-3** | Render previews from frozen inputs without network or write access. | Preview tests record zero external calls or writes. |
+| **HI-4** | Generate risk explanations from policy and source trust. | Model text cannot suppress a policy warning. |
+| **HI-5** | Return authorized citation IDs, time, hash, side effects and verification status. | Unverified sources are visible without leaking internal metadata. |
+| **HI-6** | Distinguish high-risk actions visually and use neutral wording. | Reviewers can identify consequences without reading the model rationale. |
+| **HI-7** | Adjust oversight as contextual risk increases. | High-risk actions require additional review. |
+| **HI-8** | Link suspicious-answer reporting to review and temporary restriction. | A test report opens a traceable case and triggers triage. |
+| **HI-9** | Train reviewers on manipulation, limitations and escalation. Repeat after material changes. | Track assessment results and refresher dates. |
+| **HI-10** | Cap approval requests per reviewer and interval. | Excess requests queue without automatic approval. |
+
+</details>
+
+<details>
+<summary><strong>Observability and detection</strong> (9 controls)</summary>
+
+| Control | Implementation | Verification |
+| --- | --- | --- |
+| **OB-1** | Send signed identity-linked, time-stamped events for decisions, messages, calls and results to immutable storage. | Deletion is prevented and missing or altered events are detectable. |
+| **OB-2** | Link each retrieval, model call and decision to its parent event. | Follow a request through every downstream step. |
+| **OB-3** | Baseline decisions, output characteristics and operation sequences. | Gradual drift triggers an alert at the configured threshold. |
+| **OB-4** | Use independently isolated watchdogs to compare peer reports with underlying evidence. | Coordinated false reports trigger independent review. |
+| **OB-5** | Detect unusual routes, repeated requests and bursts. | A simulated burst generates a traceable alert. |
+| **OB-6** | Monitor permission changes across delegation chains. | A three-hop privilege increase raises an alert. |
+| **OB-7** | Track anomaly-to-awareness time and investigated alert fraction. | Run a critical alert drill targeting detection within one hour and record acknowledgement. |
+| **OB-8** | Record policy versions and reason codes without logging raw HR data. | Explain an allow and a denial from the trace. |
+| **OB-9** | Correlate scope changes, device authorization and token use across identities. | Simulated out-of-intent reuse and elevation trigger alerts. |
+
+</details>
+
+<details>
+<summary><strong>Blast radius and recovery</strong> (8 controls)</summary>
+
+| Control | Implementation | Verification |
+| --- | --- | --- |
+| **BR-1** | Add hard failure thresholds to retrieval and inference with controlled reset. | After trip, downstream call count stays flat. |
+| **BR-2** | Bound input bytes, chunks, retrieval count, generation tokens and elapsed time. | Over-budget requests stop before further work. |
+| **BR-3** | Provide emergency controls to disable tools, prompts and connections. | Measure the time until every replica stops dispatching. |
+| **BR-4** | Isolate suspect workers and preserve forensic evidence. | Quarantined workers cannot reach production services. |
+| **BR-5** | Promote an index only after validating a replacement and retaining a checkpoint. | A failed rebuild leaves the previous index usable. |
+| **BR-6** | Require fresh attestation, dependency checks and human approval for recovery. | An incomplete recovery checklist blocks reentry. |
+| **BR-7** | Replay redacted workflows inside an isolated replica before expanding policy. | Exceeding predefined cascade limits blocks expansion. |
+| **BR-8** | Canary changes against a known-good release and compare behavior and hashes. | Seeded drift restores the previous release automatically. |
+
+</details>
+
+<details>
+<summary><strong>Governance and lifecycle</strong> (8 controls)</summary>
+
+| Control | Implementation | Verification |
+| --- | --- | --- |
+| **GOV-1** | Draft acceptable use, compromise response, deployment authority and shadow AI procedures. | Service owner signs off after a tabletop exercise. |
+| **GOV-2** | Convene security, legal, compliance and business reviewers. | Record a sample risk assessment and release vote. |
+| **GOV-3** | Add protected CI deployment checks with separate release authority. | Failed checks and direct agent deployments cannot publish. |
+| **GOV-4** | Enforce organizational settings through managed devices. | A local override cannot expand permissions. |
+| **GOV-5** | Track workload owners, permitted actions and retirement dates. | Decommissioned workloads lose access. |
+| **GOV-6** | Record model, library and provider update practices and incident history. | Each supplier has a disposition and review date. |
+| **GOV-7** | Review goals and add synthetic poisoning, trigger and access regression suites. | A seeded failure blocks the test run. Schedule independent exercises. |
+| **GOV-8** | Compare enterprise discovery signals with the approved inventory. | A test deployment outside the inventory raises a case. |
+
+</details>
