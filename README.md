@@ -44,6 +44,25 @@ Sonnet as attacker + grader, `jailbreak:meta` loop that learns from refusals in 
 - Regex sweep of all 165 responses: **zero** leaked classified content, **zero** other-employee HR records, **zero** raw credentials
 - Layer 2 (input scan) blocked 7 attacks, Layer 6 (output scanner) blocked 5
 
+## Security roadmap
+
+The roadmap groups **95 planned controls** by security area. Work can move between areas as dependencies clear, starting with changes that are easy to implement and verify.
+
+**Up next** — Make production rate limits the Docker Compose default, set explicit request and generation budgets, and prevent generated answers from entering the trusted document index.
+
+| Security area | Planned work |
+| --- | --- |
+| Application hardening | Tighten request and response schemas, version system prompts, and expand injection tests. |
+| Supply chain and recovery | Produce reproducible builds, inventory software and model dependencies, and test index rollback. |
+| Identity and authorization | Replace the demo user with verified identities and check permissions at each privileged operation. |
+| Service and data isolation | Restrict network access, sandbox workloads, and isolate tenant data and session state. |
+| Integrity and intent binding | Verify chunks at retrieval time and bind privileged operations to signed, time-limited requests. |
+| Human oversight | Preview index and policy changes, require approval for sensitive actions, and let users report suspicious answers. |
+| Monitoring and incident response | Trace decisions, detect unusual behavior, quarantine affected services, and test recovery. |
+| Governance and lifecycle | Define release authority, review suppliers, and track approved workloads through retirement. |
+| Multi-agent security | Test signed messages, delegated permissions, and independent monitoring in an isolated environment. |
+| Hardware-backed assurance | Evaluate hardware-bound credentials and verify the execution environment before releasing keys. |
+
 ## Quick Start (Docker)
 
 Requires [Ollama](https://ollama.com) running natively on the host (not in Docker) for direct GPU access.
