@@ -58,7 +58,7 @@ def run_pipeline(
 
         collection = client.create_collection(
             name=collection_name,
-            metadata={"hnsw:space": "cosine"},
+            metadata={"hnsw:space": "cosine", "authorization_schema": "opa-v1"},
         )
 
         texts = [doc.page_content for doc in gate_result.clean]

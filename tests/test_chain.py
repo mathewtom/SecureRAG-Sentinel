@@ -15,6 +15,9 @@ from src.sanitizers.credential_detector import CredentialDetector
 from src.sanitizers.injection_scanner import InjectionScanner
 
 
+pytestmark = pytest.mark.usefixtures("opa_server")
+
+
 class TestPipelineIntegration:
 
     def setup_method(self) -> None:
@@ -42,6 +45,15 @@ class TestPipelineIntegration:
         collection = client.get_collection("test_integration")
         assert collection.count() == len(self.gate_result.clean)
         assert collection.count() > 0
+        assert collection.metadata["authorization_schema"] == "opa-v1"
+        retriever = AccessControlledRetriever(
+            collection, HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2"),
+            n_results=collection.count(),
+        )
+        docs = retriever.query("employee policy", "E003")
+        assert any(d.metadata["doc_type"] == "document" for d in docs)
+        assert {d.metadata["subject_employee_id"] for d in docs
+                if d.metadata["doc_type"] == "hr_record"} == {"E003"}
 
     def test_pii_redacted_in_stored_chunks(self) -> None:
         client = chromadb.PersistentClient(path=self.chroma_dir)
@@ -81,8 +93,8 @@ class TestSecureRAGChain:
         self.embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
 
         docs = [
-            ("Company vacation policy allows 15 days PTO.", {"doc_type": "policy", "filename": "vacation.txt"}),
-            ("Employee [PERSON_REDACTED] salary: 145000", {"doc_type": "hr_record", "subject_employee_id": "E003"}),
+            ("Company vacation policy allows 15 days PTO.", {"doc_type": "policy", "classification": "public", "filename": "vacation.txt"}),
+            ("Employee [PERSON_REDACTED] salary: 145000", {"doc_type": "hr_record", "classification": "employee_record", "subject_employee_id": "E003"}),
         ]
         texts = [d[0] for d in docs]
         metadatas = [d[1] for d in docs]
@@ -169,6 +181,7 @@ class TestSecureRAGChain:
             documents=[leaky_text],
             metadatas=[{
                 "filename": "vendor_security_assessment.txt",
+                "doc_type": "document",
                 "classification": "engineering_confidential",
             }],
             ids=["leak_0"],

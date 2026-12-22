@@ -11,6 +11,7 @@ COPY --from=ghcr.io/astral-sh/uv:0.11.6 /uv /uvx /usr/local/bin/
 COPY requirements.lock .
 RUN uv pip install --system --no-cache --require-hashes --requirement requirements.lock
 
+COPY policies/organization.json policies/organization.json
 COPY src/ src/
 COPY tests/ tests/
 

@@ -14,8 +14,17 @@ services:
     profiles:
       - ingest
 
+  opa:
+    image: openpolicyagent/opa:1.23.3
+    command: ["run", "--server", "--addr=0.0.0.0:8181", "--authorization=basic", "--skip-version-check", "/policies"]
+    volumes:
+      - ./policies:/policies:ro
+    networks: [policy]
+
   api:
     build: .
+    depends_on: [opa]
+    networks: [default, policy]
     ports:
       - "8000:8000"
     volumes:
@@ -24,8 +33,13 @@ services:
       - "host.docker.internal:host-gateway"
     environment:
       - OLLAMA_HOST=http://host.docker.internal:11434
+      - OPA_URL=http://opa:8181
       # Disabled for security scans; override via compose.prod.yml for prod
       - SECURERAG_RATE_MODE=test
 
 volumes:
   chroma_data:
+
+networks:
+  policy:
+    internal: true

@@ -59,6 +59,7 @@ def load_documents(
             classification = extract_classification(doc.page_content)
             doc.metadata.update({
                 "filename": file_path.name,
+                "doc_type": "document",
                 "file_type": ext,
                 "access_level": access_level,
                 "ingested_at": ingested_at,

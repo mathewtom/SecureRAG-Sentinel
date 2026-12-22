@@ -1,0 +1,33 @@
+{
+  "permissions": {
+    "public": [
+      "engineering",
+      "executive",
+      "finance",
+      "hr",
+      "legal"
+    ],
+    "engineering_confidential": [
+      "engineering",
+      "executive"
+    ],
+    "hr_confidential": [
+      "executive",
+      "hr"
+    ],
+    "legal_confidential": [
+      "executive",
+      "legal"
+    ],
+    "finance_confidential": [
+      "executive",
+      "finance"
+    ],
+    "executive_confidential": [
+      "executive"
+    ],
+    "confidential": [
+      "executive"
+    ]
+  }
+}

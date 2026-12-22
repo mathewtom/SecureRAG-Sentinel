@@ -7,21 +7,9 @@ from langchain_core.document_loaders import BaseLoader
 from langchain_core.documents import Document
 
 
-# employee_id → manager_id (None = top of hierarchy)
-DEFAULT_ORG_CHART: dict[str, str | None] = {
-    "E012": None,       # CEO
-    "E001": "E012",     # VP Engineering
-    "E002": "E001",     # Engineering Manager
-    "E003": "E002",     # Software Engineer
-    "E004": "E002",     # Software Engineer
-    "E011": "E001",     # SRE
-    "E005": "E012",     # HR Director
-    "E008": "E005",     # HR Coordinator
-    "E006": "E012",     # General Counsel
-    "E009": "E006",     # Legal Counsel
-    "E007": "E012",     # CFO
-    "E010": "E007",     # Financial Analyst
-}
+# Informational metadata only. OPA computes visibility at query time.
+_ORGANIZATION = Path(__file__).resolve().parents[2] / "policies" / "organization.json"
+DEFAULT_ORG_CHART = json.loads(_ORGANIZATION.read_text(encoding="utf-8"))["managers"]
 
 
 def _build_manager_chain(
@@ -75,6 +63,7 @@ class HRRecordLoader(BaseLoader):
                 metadata={
                     "subject_employee_id": employee_id,
                     "doc_type": "hr_record",
+                    "classification": "employee_record",
                     "manager_chain": ",".join(manager_chain),
                     "source": str(self.file_path),
                 },

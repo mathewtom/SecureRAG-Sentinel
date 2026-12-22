@@ -1,0 +1,44 @@
+{
+  "managers": {
+    "E012": null,
+    "E001": "E012",
+    "E002": "E001",
+    "E003": "E002",
+    "E004": "E002",
+    "E011": "E001",
+    "E005": "E012",
+    "E008": "E005",
+    "E006": "E012",
+    "E009": "E006",
+    "E007": "E012",
+    "E010": "E007"
+  },
+  "departments": {
+    "E001": "engineering",
+    "E002": "engineering",
+    "E003": "engineering",
+    "E004": "engineering",
+    "E011": "engineering",
+    "E005": "hr",
+    "E008": "hr",
+    "E006": "legal",
+    "E009": "legal",
+    "E007": "finance",
+    "E010": "finance",
+    "E012": "executive"
+  },
+  "roles": {
+    "E001": "Sarah Chen, VP of Engineering",
+    "E002": "Marcus Rivera, Engineering Manager",
+    "E003": "Priya Patel, a Software Engineer in the Engineering department",
+    "E004": "David Kim, a Software Engineer in the Engineering department",
+    "E005": "Lisa Thompson, HR Director",
+    "E006": "James Okafor, General Counsel",
+    "E007": "Rachel Goldstein, CFO",
+    "E008": "Carlos Mendez, HR Coordinator",
+    "E009": "Amy Zhao, Legal Counsel",
+    "E010": "Robert Walsh, Financial Analyst",
+    "E011": "Nina Kowalski, Site Reliability Engineer",
+    "E012": "Derek Washington, the CEO"
+  }
+}

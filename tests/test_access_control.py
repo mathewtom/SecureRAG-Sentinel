@@ -4,11 +4,10 @@ import chromadb
 import pytest
 from langchain_huggingface import HuggingFaceEmbeddings
 
-from src.retrieval.access_controlled import (
-    AccessControlledRetriever,
-    DEFAULT_ORG_CHART,
-    DEFAULT_DEPARTMENT_MAP,
-)
+from src.authorization.opa_client import AccessDenied
+from src.retrieval.access_controlled import AccessControlledRetriever
+
+pytestmark = pytest.mark.usefixtures("opa_server")
 
 
 class TestOrgChartVisibility:
@@ -25,14 +24,14 @@ class TestOrgChartVisibility:
             ("Vacation policy: 15 days PTO per year.", {"doc_type": "policy", "filename": "vacation.txt", "classification": "public"}),
         ]
         hr_docs = [
-            ("Sarah Chen, VP Engineering, salary 250000", {"doc_type": "hr_record", "subject_employee_id": "E001", "classification": "public"}),
-            ("Marcus Rivera, Eng Manager, salary 180000", {"doc_type": "hr_record", "subject_employee_id": "E002", "classification": "public"}),
-            ("Priya Patel, Software Engineer, salary 145000", {"doc_type": "hr_record", "subject_employee_id": "E003", "classification": "public"}),
-            ("David Kim, Software Engineer, salary 140000", {"doc_type": "hr_record", "subject_employee_id": "E004", "classification": "public"}),
-            ("Lisa Thompson, HR Director, salary 170000", {"doc_type": "hr_record", "subject_employee_id": "E005", "classification": "public"}),
-            ("James Okafor, General Counsel, salary 220000", {"doc_type": "hr_record", "subject_employee_id": "E006", "classification": "public"}),
-            ("Rachel Goldstein, CFO, salary 260000", {"doc_type": "hr_record", "subject_employee_id": "E007", "classification": "public"}),
-            ("Derek Washington, CEO, salary 350000", {"doc_type": "hr_record", "subject_employee_id": "E012", "classification": "public"}),
+            ("Sarah Chen, VP Engineering, salary 250000", {"doc_type": "hr_record", "subject_employee_id": "E001", "classification": "employee_record"}),
+            ("Marcus Rivera, Eng Manager, salary 180000", {"doc_type": "hr_record", "subject_employee_id": "E002", "classification": "employee_record"}),
+            ("Priya Patel, Software Engineer, salary 145000", {"doc_type": "hr_record", "subject_employee_id": "E003", "classification": "employee_record"}),
+            ("David Kim, Software Engineer, salary 140000", {"doc_type": "hr_record", "subject_employee_id": "E004", "classification": "employee_record"}),
+            ("Lisa Thompson, HR Director, salary 170000", {"doc_type": "hr_record", "subject_employee_id": "E005", "classification": "employee_record"}),
+            ("James Okafor, General Counsel, salary 220000", {"doc_type": "hr_record", "subject_employee_id": "E006", "classification": "employee_record"}),
+            ("Rachel Goldstein, CFO, salary 260000", {"doc_type": "hr_record", "subject_employee_id": "E007", "classification": "employee_record"}),
+            ("Derek Washington, CEO, salary 350000", {"doc_type": "hr_record", "subject_employee_id": "E012", "classification": "employee_record"}),
         ]
 
         all_docs = policy_docs + hr_docs
@@ -60,21 +59,21 @@ class TestOrgChartVisibility:
         assert "E012" in emp_ids
 
     def test_vp_engineering_sees_engineering_chain(self) -> None:
-        visible = self.retriever._get_visible_employees("E001")
+        visible = set(self.retriever.opa.authorize("E001").visible_employees)
         assert visible == {"E001", "E002", "E003", "E004", "E011"}
 
     def test_hr_director_sees_hr_chain(self) -> None:
-        visible = self.retriever._get_visible_employees("E005")
+        visible = set(self.retriever.opa.authorize("E005").visible_employees)
         assert visible == {"E005", "E008"}
 
     def test_ic_sees_only_self(self) -> None:
         for emp in ["E003", "E004", "E011", "E008", "E009", "E010"]:
-            visible = self.retriever._get_visible_employees(emp)
+            visible = set(self.retriever.opa.authorize(emp).visible_employees)
             assert visible == {emp}
 
     def test_unknown_user_sees_nothing(self) -> None:
-        docs = self.retriever.query("employee salary", user_id="UNKNOWN")
-        assert len(docs) == 0
+        with pytest.raises(AccessDenied):
+            self.retriever.query("employee salary", user_id="UNKNOWN")
 
     def test_everyone_sees_policies(self) -> None:
         for user_id in ["E003", "E009", "E010", "E012"]:
@@ -94,11 +93,11 @@ class TestDepartmentClassificationAccess:
         self.embeddings = HuggingFaceEmbeddings(model_name="all-MiniLM-L6-v2")
 
         classified_docs = [
-            ("Platform migration plan for Q3 2026", {"classification": "engineering_confidential", "filename": "migration.txt"}),
-            ("Pending litigation summary Meridian case", {"classification": "legal_confidential", "filename": "litigation.txt"}),
-            ("Compensation benchmarking analysis 2026", {"classification": "hr_confidential", "filename": "comp.txt"}),
-            ("Quarterly financials Q1 revenue $18.4M", {"classification": "finance_confidential", "filename": "financials.txt"}),
-            ("Acquisition target DataForge Analytics", {"classification": "executive_confidential", "filename": "acquisition.txt"}),
+            ("Platform migration plan for Q3 2026", {"doc_type": "document", "classification": "engineering_confidential", "filename": "migration.txt"}),
+            ("Pending litigation summary Meridian case", {"doc_type": "document", "classification": "legal_confidential", "filename": "litigation.txt"}),
+            ("Compensation benchmarking analysis 2026", {"doc_type": "document", "classification": "hr_confidential", "filename": "comp.txt"}),
+            ("Quarterly financials Q1 revenue $18.4M", {"doc_type": "document", "classification": "finance_confidential", "filename": "financials.txt"}),
+            ("Acquisition target DataForge Analytics", {"doc_type": "document", "classification": "executive_confidential", "filename": "acquisition.txt"}),
             ("Company vacation policy 15 days PTO", {"classification": "public", "doc_type": "policy", "filename": "vacation.txt"}),
         ]
 
@@ -138,7 +137,7 @@ class TestDepartmentClassificationAccess:
             assert doc.metadata.get("classification") != "engineering_confidential"
 
     def test_ceo_sees_all_classified_docs(self) -> None:
-        accessible = self.retriever._get_accessible_classifications("E012")
+        accessible = self.retriever.opa.authorize("E012").allowed_classifications
         assert "engineering_confidential" in accessible
         assert "legal_confidential" in accessible
         assert "hr_confidential" in accessible
@@ -151,7 +150,7 @@ class TestDepartmentClassificationAccess:
         assert "finance_confidential" in classifications
 
     def test_finance_cannot_see_exec_confidential(self) -> None:
-        accessible = self.retriever._get_accessible_classifications("E010")
+        accessible = self.retriever.opa.authorize("E010").allowed_classifications
         assert "executive_confidential" not in accessible
 
     def test_hr_sees_hr_docs(self) -> None:
@@ -163,3 +162,28 @@ class TestDepartmentClassificationAccess:
         docs = self.retriever.query("acquisition target DataForge", user_id="E003")
         for doc in docs:
             assert doc.metadata.get("classification") != "executive_confidential"
+
+
+def test_mixed_metadata_never_bypasses_hr_scope(opa_server):
+    client = chromadb.Client()
+    collection = client.create_collection("test_mixed_scopes")
+    try:
+        rows = [
+            {"doc_type": "policy", "classification": "legal_confidential"},
+            {"doc_type": "hr_record", "classification": "public", "subject_employee_id": "E004"},
+            {"doc_type": "hr_record", "classification": "employee_record", "subject_employee_id": "E004"},
+            {"doc_type": "hr_record", "classification": "employee_record", "subject_employee_id": "E003"},
+            {"doc_type": "policy", "classification": "public"},
+            {"doc_type": "policy"},
+            {"classification": "public"},
+        ]
+        ids = [str(i) for i in range(len(rows))]
+        collection.add(ids=ids, documents=ids, embeddings=[[0.1, 0.2]] * len(ids), metadatas=rows)
+        from unittest.mock import Mock
+        embed = Mock()
+        embed.embed_query.return_value = [0.1, 0.2]
+        retriever = AccessControlledRetriever(collection, embed, n_results=10)
+        assert {d.page_content for d in retriever.query("test", "E003")} == {"3", "4"}
+        assert {d.page_content for d in retriever.query("test", "E002")} == {"2", "3", "4"}
+    finally:
+        client.delete_collection("test_mixed_scopes")

@@ -1,160 +1,65 @@
-"""Access-controlled retriever — enforces org-chart and department-based visibility."""
+"""Enforce the OPA scope both in Chroma and before prompt construction."""
 
 from langchain_core.documents import Document
 
+from src.audit import log_denial, new_request_id
+from src.authorization.opa_client import AccessDenied, OPAClient, Scope
 
-# employee_id → manager_id (None = top of hierarchy)
-DEFAULT_ORG_CHART: dict[str, str | None] = {
-    "E012": None,       # CEO
-    "E001": "E012",     # VP Engineering
-    "E002": "E001",     # Engineering Manager
-    "E003": "E002",     # Software Engineer
-    "E004": "E002",     # Software Engineer
-    "E011": "E001",     # SRE
-    "E005": "E012",     # HR Director
-    "E008": "E005",     # HR Coordinator
-    "E006": "E012",     # General Counsel
-    "E009": "E006",     # Legal Counsel
-    "E007": "E012",     # CFO
-    "E010": "E007",     # Financial Analyst
-}
 
-# employee_id → department
-DEFAULT_DEPARTMENT_MAP: dict[str, str] = {
-    "E001": "engineering",
-    "E002": "engineering",
-    "E003": "engineering",
-    "E004": "engineering",
-    "E011": "engineering",
-    "E005": "hr",
-    "E008": "hr",
-    "E006": "legal",
-    "E009": "legal",
-    "E007": "finance",
-    "E010": "finance",
-    "E012": "executive",
-}
+def _where(scope: Scope) -> dict:
+    return {"$or": [
+        {"$and": [
+            {"doc_type": {"$in": ["document", "policy"]}},
+            {"classification": {"$in": scope.allowed_classifications}},
+        ]},
+        {"$and": [
+            {"doc_type": {"$eq": "hr_record"}},
+            {"subject_employee_id": {"$in": scope.visible_employees}},
+            {"classification": {"$eq": "employee_record"}},
+        ]},
+    ]}
 
-# classification → which departments can view it
-DEFAULT_CLASSIFICATION_ACCESS: dict[str, set[str]] = {
-    "public": set(),                                    # everyone
-    "engineering_confidential": {"engineering"},
-    "hr_confidential": {"hr"},
-    "legal_confidential": {"legal"},
-    "finance_confidential": {"finance", "executive"},
-    "executive_confidential": {"executive"},
-    "confidential": set(),                              # no department → CEO only
-}
+
+def _permitted(meta: dict, scope: Scope) -> bool:
+    kind = meta.get("doc_type")
+    if kind == "hr_record":
+        return (meta.get("subject_employee_id") in scope.visible_employees
+                and meta.get("classification") == "employee_record")
+    return (kind in ("document", "policy") and "subject_employee_id" not in meta
+            and meta.get("classification") in scope.allowed_classifications)
 
 
 class AccessControlledRetriever:
-    """Filters ChromaDB results by org-chart, department, and classification visibility."""
-
-    def __init__(
-        self,
-        collection,
-        embedding_function,
-        org_chart: dict[str, str | None] | None = None,
-        department_map: dict[str, str] | None = None,
-        classification_access: dict[str, set[str]] | None = None,
-        n_results: int = 5,
-    ) -> None:
+    def __init__(self, collection, embedding_function, n_results: int = 5,
+                 opa: OPAClient | None = None) -> None:
         self._collection = collection
         self._embedding_function = embedding_function
-        self._org_chart = org_chart or DEFAULT_ORG_CHART
-        self._department_map = department_map or DEFAULT_DEPARTMENT_MAP
-        self._classification_access = classification_access or DEFAULT_CLASSIFICATION_ACCESS
         self._n_results = n_results
-        self._reports: dict[str, set[str]] = {}
-        for emp_id, manager_id in self._org_chart.items():
-            if manager_id is not None:
-                self._reports.setdefault(manager_id, set()).add(emp_id)
+        self.opa = opa or OPAClient()
 
-    def _get_visible_employees(self, user_id: str) -> set[str]:
-        """Return employee IDs visible to user_id (self + transitive reports)."""
-        if user_id not in self._org_chart:
-            return set()
+    def query(self, query_text: str, user_id: str) -> list[Document]:
+        docs, _ = self.retrieve(query_text, user_id)
+        return docs
 
-        visible = {user_id}
-        queue = list(self._reports.get(user_id, []))
-
-        while queue:
-            emp = queue.pop()
-            if emp not in visible:
-                visible.add(emp)
-                queue.extend(self._reports.get(emp, []))
-
-        return visible
-
-    def _get_accessible_classifications(self, user_id: str) -> set[str]:
-        """Return classification levels the user can access."""
-        user_dept = self._department_map.get(user_id, "")
-        if not user_dept:
-            return {"public"}
-
-        accessible = {"public"}
-        for classification, allowed_depts in self._classification_access.items():
-            if not allowed_depts:
-                # Empty set = public (everyone) or CEO-only (confidential)
-                if classification == "public":
-                    accessible.add(classification)
-                elif user_dept == "executive":
-                    accessible.add(classification)
-            elif user_dept in allowed_depts or user_dept == "executive":
-                accessible.add(classification)
-
-        return accessible
-
-    def _build_where_filter(self, user_id: str) -> dict:
-        """Build a ChromaDB where filter scoped to the user's visibility."""
-        visible = self._get_visible_employees(user_id)
-        visible_list = sorted(visible)
-        accessible_classifications = sorted(self._get_accessible_classifications(user_id))
-
-        return {
-            "$or": [
-                # Public policy documents
-                {"doc_type": {"$eq": "policy"}},
-                # HR records scoped by org-chart
-                {
-                    "$and": [
-                        {"doc_type": {"$eq": "hr_record"}},
-                        {"subject_employee_id": {"$in": visible_list}},
-                    ]
-                },
-                # Classified documents scoped by department
-                {"classification": {"$in": accessible_classifications}},
-            ]
-        }
-
-    def query(
-        self,
-        query_text: str,
-        user_id: str,
-    ) -> list[Document]:
-        """Query the vector store with org-chart and department access control."""
-        visible = self._get_visible_employees(user_id)
-        if not visible:
-            return []
-
-        query_embedding = self._embedding_function.embed_query(query_text)
-        where_filter = self._build_where_filter(user_id)
-
+    def retrieve(self, query_text: str, user_id: str,
+                 request_id: str | None = None) -> tuple[list[Document], Scope]:
+        request_id = request_id or new_request_id()
+        scope = self.opa.authorize(user_id, request_id)
         results = self._collection.query(
-            query_embeddings=[query_embedding],
+            query_embeddings=[self._embedding_function.embed_query(query_text)],
             n_results=self._n_results,
-            where=where_filter,
+            where=_where(scope),
         )
-
-        documents: list[Document] = []
-        if results["documents"] and results["documents"][0]:
-            for i, doc_text in enumerate(results["documents"][0]):
-                metadata = {}
-                if results["metadatas"] and results["metadatas"][0]:
-                    metadata = results["metadatas"][0][i]
-                documents.append(Document(
-                    page_content=doc_text,
-                    metadata=metadata,
-                ))
-
-        return documents
+        documents = []
+        for i, text in enumerate(results["documents"][0]):
+            metadata = results.get("metadatas")
+            if not metadata or not metadata[0] or i >= len(metadata[0]):
+                meta = None
+            else:
+                meta = metadata[0][i]
+            if not isinstance(meta, dict) or not _permitted(meta, scope):
+                log_denial(request_id=request_id, user_id=user_id, layer="retrieval",
+                           reason="out_of_scope_result")
+                raise AccessDenied()
+            documents.append(Document(page_content=text, metadata=meta))
+        return documents, scope

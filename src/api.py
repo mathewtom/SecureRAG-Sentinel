@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
+from src.authorization.opa_client import AccessDenied, PolicyUnavailable
 from src.chain import build_chain, SecureRAGChain, QueryBlocked, OutputFlagged
 from src.rate_limiter import RateLimitExceeded
 
@@ -51,6 +52,10 @@ def query(request: QueryRequest) -> QueryResponse:
 
     try:
         result = _chain.query(request.question, user_id=DEMO_USER_ID)
+    except AccessDenied:
+        raise HTTPException(status_code=403, detail="Access denied")
+    except PolicyUnavailable:
+        raise HTTPException(status_code=503, detail="Authorization unavailable")
     except RateLimitExceeded as exc:
         raise HTTPException(
             status_code=429,

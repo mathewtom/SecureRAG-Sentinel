@@ -119,3 +119,13 @@ class TestQueryEndpoint:
             test_client = TestClient(app)
             response = test_client.post("/query", json={"question": "hello"})
             assert response.status_code == 503
+
+
+def test_authorization_errors(client):
+    from src.authorization.opa_client import AccessDenied, PolicyUnavailable
+
+    api, chain = client
+    for error, code in [(AccessDenied(), 403), (PolicyUnavailable(), 503)]:
+        chain.query.side_effect = error
+        response = api.post("/query", json={"question": "vacation policy"})
+        assert response.status_code == code

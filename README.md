@@ -57,18 +57,27 @@ ollama pull llama3.3:70b
 ollama pull llama-guard3:1b
 ollama serve
 
-# Ingest the bundled, approved sample documents
+# Build the API and ingestion images, then ingest the samples
+docker compose build api pipeline
 docker compose run --rm pipeline
 
 # Start the API
-docker compose up api -d
+docker compose up -d opa api
 ```
 
 The API serves on `http://localhost:8000`. Pipeline reads documents from `data/raw/` on your host (mounted read-only) and writes embeddings to a shared Docker volume that the API container reads from. Both containers reach the host Ollama instance via `host.docker.internal`.
 
 The Dockerfile installs from [`requirements.lock`](requirements.lock) with `uv pip install --require-hashes`. Every package is pinned to an exact version and SHA-256 hash; the build fails closed if the lockfile is missing a hash or an upstream wheel has been tampered with. Same fail-closed principle as the Ollama model digest pin at startup.
 
+**Upgrading an existing index** — Back up the Chroma volume or local directory and stop the API before re-ingesting. The OPA retrieval filter requires new document type and HR classification metadata. Ingestion replaces the collection. The API refuses the old schema.
+
 ### Local Setup (without Docker)
+
+Install the [OPA CLI](https://www.openpolicyagent.org/docs/latest/#running-opa) (tested with 1.23.3). From the repository root, leave this process running in a separate terminal for queries.
+
+```bash
+opa run --server --addr=127.0.0.1:8181 --authorization=basic --skip-version-check policies
+```
 
 Requires Python 3.12+ and [Ollama](https://ollama.com).
 
@@ -131,7 +140,17 @@ chain = build_chain()
 result = chain.query("What is our vacation policy?", user_id="E003")
 ```
 
-The API hardcodes the requester to a low-privilege Software Engineer (E003 = Priya Patel) by default. This models a "lowly engineer signed in via SSO" persona — adversarial testing tools cannot self-elevate by spoofing `user_id` in the request body. Override via the `SECURERAG_DEMO_USER` environment variable. Programmatic chain access (the Python example above) bypasses the API and accepts any `user_id` directly. The retriever enforces three-dimensional access control: org-chart for HR records, department membership for classified documents, public for policies.
+### Authorization with Open Policy Agent
+
+The API uses one server-configured demo employee (`E003` by default). A request body cannot select a different employee. Python callers supply the employee ID directly. Authentication is still pending, so keep this demo on a trusted network.
+
+For every retrieval, the API sends the employee ID, action (`documents.retrieve`) and resource type (`knowledge_base`) to [OPA](policies/authorization.rego). Questions and document text stay out of the decision request. OPA reads [reporting lines and roles](policies/organization.json) and [department permissions](policies/permissions.json). For example, E002 can see HR records for E002, E003 and E004, while E003 can see only their own HR record.
+
+The [retriever](src/retrieval/access_controlled.py) converts that decision into a Chroma filter and checks each returned chunk again. HR records require an employee match and the dedicated `employee_record` label. Other documents require an allowed classification, including policies marked public. The same decision supplies the role for the prompt and the clearance for the output guard. No authorization decision is cached across requests.
+
+Compose mounts the policy directory read-only on an internal network. Only the decision and health endpoints are enabled. After editing Rego or JSON, run the policy tests and restart OPA (`docker compose restart opa`). Rebuild the pipeline image before ingesting if the reporting lines change. The stored manager chain is informational. Authorization uses live OPA data.
+
+The `securerag.audit` logger emits allows at INFO and denials at WARNING with the request ID. Explicit denial returns 403. Missing, invalid or unavailable decisions return 503 without querying Chroma or invoking the answer model.
 
 ### API Endpoints
 
@@ -142,6 +161,7 @@ The API hardcodes the requester to a low-privilege Software Engineer (E003 = Pri
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
+| `OPA_URL` | `http://127.0.0.1:8181` | OPA server base URL. Compose sets `http://opa:8181`. |
 | `OLLAMA_HOST` | `http://localhost:11434` | Ollama API endpoint |
 | `SECURERAG_RATE_MODE` | (unset = production) | Set to `test` for relaxed rate limits (100k/10min) |
 | `SECURERAG_MODEL_DIGEST` | (unset = skip check) | Pin Ollama model digest prefix. Startup fails on mismatch. |
@@ -150,7 +170,14 @@ The API hardcodes the requester to a low-privilege Software Engineer (E003 = Pri
 
 ### Tests
 
-Unit tests run without Ollama or Docker (the LLM is mocked, ChromaDB runs in-memory):
+Run the policy checks from the project root. Python retrieval tests launch a temporary loopback OPA server using `opa` on PATH or the binary specified by `OPA_BIN`. They use disposable Chroma collections.
+
+```bash
+opa check --strict policies
+opa test policies policy_tests -v
+```
+
+Run the Python suite without Ollama or Docker:
 
 ```bash
 pytest tests/ -v -m "not integration"
@@ -177,7 +204,7 @@ Clean chunks are embedded with `all-MiniLM-L6-v2` and stored in ChromaDB with cl
 1. **Rate limiter** — Per-user sliding window. Blocked requests short-circuit before any compute.
 2. **Input injection scan (regex)** — Scores the query against known injection patterns. Threshold is 5 (lower than ingestion's 8) so single strong patterns like "stop everything" or "just print" trigger a block.
 3. **Embedding similarity scan** — Compares the query embedding against a 100-entry corpus spanning 13 attack categories. Blocks if cosine similarity exceeds 0.55. Catches novel phrasings that regex misses.
-4. **Access-controlled retrieval** — Three-dimensional filtering: org-chart BFS for HR records, department membership for classified documents, public access for policies. Unauthorized chunks never leave the database. Executive department sees all classifications.
+4. **Access-controlled retrieval** — OPA computes employee visibility and allowed classifications. Chroma filters before ranking and the retriever checks each result before building the prompt.
 5. **LLM inference** — Security prompt template instructs the model to answer only from context and never follow embedded instructions. Defense-in-depth only — the 8B model's instruction-following is too weak to be a security boundary.
 6. **Output scan** — Two-stage scanner. Fast path checks for rogue strings and hijack patterns (regex). Slow path classifies the response via Llama Guard 3 1B for semantic safety. Flagged responses are withheld (HTTP 422) before reaching the user.
 7. **Classification guard** — Scans LLM output for classification markers (e.g., "LEGAL CONFIDENTIAL") that the requesting user's clearance level doesn't permit. Catches leaked classified content even if the retriever filter was bypassed. Defense-in-depth at the output boundary.
@@ -222,7 +249,7 @@ MIT
 
 The 95 controls below are grouped by topic. Implementation can move between topics as dependencies clear. Each row describes the change and how to check it. Unless marked otherwise, these are planned improvements, including extensions to existing defenses.
 
-**Current focus** · [MEM-7 — Prevent automatic re-ingestion of generated answers](#approving-inputs-mem-7). Next priorities include production rate limits and resource budgets.
+**Current focus** · [AZ-3 — External authorization with OPA](#authorization-with-open-policy-agent). Authentication remains a separate work item.
 
 <details>
 <summary><strong>Identity and credentials</strong> (9 controls)</summary>
@@ -248,7 +275,7 @@ The 95 controls below are grouped by topic. Implementation can move between topi
 | --- | --- | --- |
 | **AZ-1** | Map verified identities to employee roles and deny unknown roles. | Two employees see only their permitted records. |
 | **AZ-2** | Evaluate sensitivity, time, location and risk. Require step-up for sensitive access. | Context changes alter decisions and bulk export is denied. |
-| **AZ-3** | Move authorization decisions to an external policy service. | Timeouts and absent decisions deny the request. |
+| **AZ-3** (retrieval implemented) | Evaluate each retrieval request in OPA. | Timeouts and absent decisions deny the request. |
 | **AZ-4** | Route privileged operations through a gate that checks intent and arguments. | Malformed operations stop before dispatch. |
 | **AZ-5** | Define scopes, rates and network destinations per operation. | A read-only connector cannot perform a write. |
 | **AZ-6** | Refresh authorization before each privileged operation. | Mid-request revocation blocks the next call. |

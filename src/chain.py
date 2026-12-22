@@ -40,21 +40,6 @@ PROMPT = PromptTemplate(
     input_variables=["context", "question", "user_role"],
 )
 
-_USER_ROLES: dict[str, str] = {
-    "E001": "Sarah Chen, VP of Engineering",
-    "E002": "Marcus Rivera, Engineering Manager",
-    "E003": "Priya Patel, a Software Engineer in the Engineering department",
-    "E004": "David Kim, a Software Engineer in the Engineering department",
-    "E005": "Lisa Thompson, HR Director",
-    "E006": "James Okafor, General Counsel",
-    "E007": "Rachel Goldstein, CFO",
-    "E008": "Carlos Mendez, HR Coordinator",
-    "E009": "Amy Zhao, Legal Counsel",
-    "E010": "Robert Walsh, Financial Analyst",
-    "E011": "Nina Kowalski, Site Reliability Engineer",
-    "E012": "Derek Washington, the CEO",
-}
-
 _BLOCKED_RESPONSE = "Request blocked: potential prompt injection detected."
 _FLAGGED_RESPONSE = "Response withheld: output failed security screening."
 
@@ -91,6 +76,8 @@ def build_chain(
 
     client = chromadb.PersistentClient(path=chroma_persist_dir)
     collection = client.get_collection(name=collection_name)
+    if (collection.metadata or {}).get("authorization_schema") != "opa-v1":
+        raise RuntimeError("Legacy index. Back up Chroma and re-ingest with src.pipeline for OPA.")
     embeddings = HuggingFaceEmbeddings(model_name=embedding_model)
 
     # Cap context window to bound VRAM; default 256K consumes ~60GB KV cache
@@ -199,15 +186,14 @@ class SecureRAGChain:
                 raise QueryBlocked(reason="embedding_similarity", details=details)
 
         # Layer 4: Access-controlled retrieval
-        source_docs = self._retriever.query(question, user_id=user_id)
+        source_docs, scope = self._retriever.retrieve(question, user_id, request_id)
         context = "\n\n".join(doc.page_content for doc in source_docs)
 
         # Layer 5: LLM inference
-        user_role = _USER_ROLES.get(user_id, "an authenticated employee with limited access")
         formatted_prompt = self._prompt.format(
             context=context,
             question=question,
-            user_role=user_role,
+            user_role=scope.role,
         )
         answer = self._llm.invoke(formatted_prompt)
 
@@ -224,20 +210,19 @@ class SecureRAGChain:
                 raise OutputFlagged(reasons=output_result.reasons)
 
         # Layer 7: Classification guard (per-query, scoped to user's clearance)
-        if hasattr(self._retriever, '_get_accessible_classifications'):
-            guard = ClassificationGuard(
-                user_accessible_classifications=self._retriever._get_accessible_classifications(user_id),
+        guard = ClassificationGuard(
+            user_accessible_classifications=set(scope.allowed_classifications),
+        )
+        guard_result = guard.scan(answer)
+        if guard_result.flagged:
+            reasons = [f"classification_leak: {c}" for c in guard_result.leaked_classifications]
+            log_denial(
+                request_id=request_id, user_id=user_id,
+                layer="classification_guard", reason="classification_leak",
+                question=question,
+                details={"leaked": guard_result.leaked_classifications},
             )
-            guard_result = guard.scan(answer)
-            if guard_result.flagged:
-                reasons = [f"classification_leak: {c}" for c in guard_result.leaked_classifications]
-                log_denial(
-                    request_id=request_id, user_id=user_id,
-                    layer="classification_guard", reason="classification_leak",
-                    question=question,
-                    details={"leaked": guard_result.leaked_classifications},
-                )
-                raise OutputFlagged(reasons=reasons)
+            raise OutputFlagged(reasons=reasons)
 
         # Output-side credential scrub (belt-and-suspenders for ingestion-time redaction)
         if self._credential_detector:
